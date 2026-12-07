@@ -248,6 +248,15 @@
 - `get_market_sector_classifications`(WICS 업종): KRX 인증 없이는 항상 JSON 오류 →
   `sector_momentum`이 실패 시 **6시간 백오프** 후 키워드/파일 캐시 매핑 사용 (2026-09-03)
 
+## 데이터 — KRX Open API (오프라인 연구 전용, 2026-12-07)
+
+- 용도: 상장폐지 종목을 포함한 과거 일봉(생존 편향 없는 연구 자료). **엔진 런타임·후보 선정 경로에서 부르지 않는다** — 소비자는 `scripts/research/krx_daily.py`뿐이다.
+- 호출: `GET https://data-dbg.krx.co.kr/svc/apis/sto/stk_bydd_trd?basDd=YYYYMMDD`(유가증권), `sto/ksq_bydd_trd`(코스닥). 인증키는 `AUTH_KEY` 헤더. 응답 `OutBlock_1`에 그날 전 종목이 온다(숫자는 쉼표가 든 문자열, 결측은 `-`).
+- 키: 환경변수 `KRX_API_KEY` → 없으면 `~/.config/qwq-ai-trader/krx_api_key`(저장소 밖, 권한 600). 운영 `.env`에는 넣지 않았다. 갱신되면 그 파일만 덮어쓴다. 서비스별 이용신청·승인이 따로 필요하다.
+- 한도: 키당 하루 10,000건(KRX 안내). 로더는 한 번 실행의 새 호출을 9,000건으로 막고, 캐시 뒤부터 이어 받는다. 전일 자료는 다음 거래일 08:00 무렵 올라와 최근 7일 안의 빈 응답은 캐시하지 않는다.
+- 한계: 수정주가가 아니다. 종가는 KRX 정규장 종가다.
+- **상태(12/7): 실호출 미검증** — 세 서비스 모두 `401 Unauthorized Key`(키 갱신 신청 중). 필드명은 공개 구현과 대조한 것이고 우리 호출로 확인한 것이 아니다. 로더는 `OutBlock_1`·`ISU_CD`·`TDD_CLSPRC`가 없으면 예외로 멈춘다.
+
 ## 데이터 — FinanceDataReader 지수 일봉
 
 - FDR 0.9.110 `DataReader("KS11"/"KQ11"/"KS200")` 는 KRX 를 부르지 않고 GitHub `FinanceData/fdr_krx_data_cache` 연도별 CSV 를 읽는다.
