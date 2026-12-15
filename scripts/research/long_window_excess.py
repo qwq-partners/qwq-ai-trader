@@ -230,6 +230,9 @@ def run_cell(args):
     engine.universe.tickers = meta["tickers"]
     engine.universe.names = {t: t for t in meta["tickers"]}
     engine.universe.build_universe = lambda ref: None
+    if args.universe.startswith("pit"):          # KRX 시점 정합 종목 구성(상장폐지 포함) — krx_pit_universe.prep 산출물
+        from scripts.research import krx_pit_universe
+        krx_pit_universe.install(engine, meta, out)
     d = out / f"{args.universe}_{args.cell.replace('/', '_')}{'' if args.stop == 'fixed' else '_' + args.stop}"
     d.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -373,12 +376,15 @@ def report(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("phase", choices=["prep", "cell", "report"])
-    ap.add_argument("--universe", choices=["g1", "default60"], default="g1")
+    ap.add_argument("--universe", choices=["g1", "default60", "pit", "pit_survivor"], default="g1",
+                    help="pit·pit_survivor 는 cell 전용(준비는 krx_pit_universe.py prep)")
     ap.add_argument("--cell", default="ladder/current", help="<ladder|channel>/<current|extended|none>")
     ap.add_argument("--out", default=str(OUT_DEFAULT))
     ap.add_argument("--stop", choices=["fixed", "atr_entry"], default="fixed",
                     help="fixed=운영 live_policy 고정 SL, atr_entry=진입 전 봉 ATR×2 (4~8%%) 진입 시 고정")
     args = ap.parse_args()
+    if args.phase == "prep" and args.universe.startswith("pit"):
+        ap.error("pit 준비는 scripts/research/krx_pit_universe.py prep")
     {"prep": prep, "cell": run_cell, "report": report}[args.phase](args)
 
 

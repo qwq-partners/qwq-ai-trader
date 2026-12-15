@@ -1,5 +1,13 @@
 # QWQ AI Trader - Changelog
 
+## 2026-12-16 — KRX 일봉으로 7년 SEPA 생존 편향을 재는 도구 (오프라인 연구 전용, 운영 변경 없음) ([사전 등록](docs/research/krx-pit-sepa-preregistration-2026-12-16.md))
+
+- 용도 결정: KRX 일별매매정보는 7년 SEPA 백테스트의 종목 구성을 당시 상장 전 종목(지금은 상장폐지된 종목 포함)으로 바꾸는 데 쓴다. 엔진·후보 선정·V02/G1 판독에는 쓰지 않는다. 판정 규칙은 실자료를 받기 전에 고정했다.
+- `scripts/research/krx_pit_universe.py`: 수집(`collect`) → 반기별 편입 목록 2벌과 수정주가(`prep`) → pykrx 캐시 대조 관문(`check` — 보정 사건일·5%p 이상 차이는 0건이어야 통과) → 판정(`verdict`). 셀 실행은 `long_window_excess.py cell --universe pit|pit_survivor`. 백테스터 파일은 고치지 않고 엔진 인스턴스의 입력만 바꾼다.
+- 수정주가는 기준가(종가 − 대비)로 만든다. 거래정지 뒤 재개일은 KRX가 그날 시가를 기준가로 쓰므로, 상장주식수 변화로 보정 비율을 정하고 나머지는 실제 손익으로 남긴다.
+- `krx_daily.py`: 대비·등락률 필드 추가(부호가 서로 다르면 중단), 캐시를 gzip으로 저장(7년치 약 2GB 추정을 줄이기 위함 — 기존 캐시 파일은 없었다).
+- 실제 KRX 응답은 아직 0건이다(이용신청 12/15 접수, 승인 대기). 합성 시험과 가짜 자료로 전체 명령 순서만 확인했다.
+
 ## 2026-12-15 — V11 G1 판정 스크립트 (오프라인 연구 전용, 운영 변경 없음) ([사전 등록 4절](docs/research/v11-regime-g1-preregistration-2026-11-18.md))
 
 - `scripts/research/g1_regime_readout.py`: 사전 등록 2절의 규칙(75점 이상 첫 G1 관측 스캔, 보정 전일 종가 × 스캔 등락률 진입가, D+5 순수익, 날짜 블록 부트스트랩)을 옮겼다. 창 종료일의 5거래일 뒤가 아니면 멈추고, 차단 표본이 모자라면 수익을 계산하지 않는다. 합성 시험 `tests/test_g1_regime_readout.py`.

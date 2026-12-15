@@ -53,7 +53,7 @@ def test_recent_empty_day_is_not_cached_but_old_holiday_is(tmp_path):
     assert k.fetch_day(date(2026, 12, 4), "KOSPI", "KEY", cache_dir=tmp_path, get=empty, today=date(2026, 12, 7)) == []
     assert not list(tmp_path.iterdir())            # 아직 안 올라온 날일 수 있다
     assert k.fetch_day(date(2019, 1, 1), "KOSPI", "KEY", cache_dir=tmp_path, get=empty, today=date(2026, 12, 7)) == []
-    assert [p.name for p in tmp_path.iterdir()] == ["KOSPI_20190101.json"]
+    assert [p.name for p in tmp_path.iterdir()] == ["KOSPI_20190101.json.gz"]
 
 
 def test_unexpected_shape_is_refused(tmp_path):
@@ -84,3 +84,12 @@ def test_key_comes_from_env_then_file(tmp_path, monkeypatch):
     monkeypatch.delenv("KRX_API_KEY")
     with pytest.raises(SystemExit):
         k.load_key(tmp_path / "none")
+
+
+def test_signed_change_is_kept_and_sign_conflict_is_refused(tmp_path):
+    def doc(change, rate):
+        return {"OutBlock_1": [{"ISU_CD": "005930", "TDD_CLSPRC": "51,900", "CMPPREVDD_PRC": change, "FLUC_RT": rate}]}
+    row = k.parse_rows(doc("-1,100", "-2.08"), "KOSPI", DAY)[0]
+    assert (row["change"], row["rate"]) == (-1100, -2.08)
+    with pytest.raises(ValueError):
+        k.parse_rows(doc("1,100", "-2.08"), "KOSPI", DAY)
