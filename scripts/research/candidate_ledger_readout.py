@@ -46,9 +46,8 @@ def _lines(path):
         yield from f
 
 
-def build_obs(ledger_dir, through, start=None):
-    """원장 → (종목-일 관측, 통계). 읽히지 않는 줄·모르는 스키마·짝 없는 게이트 행은 버리고 센다.
-    start(포함)를 주면 그 전 날짜 파일은 읽지 않는다 — 겹치지 않는 판독 창(V03 5절)."""
+def ledger_files(ledger_dir, through, start=None):
+    """{날짜: 경로} — start·through 포함. 같은 날짜가 두 파일이면 멈춘다."""
     files = {}
     for p in sorted(glob.glob(os.path.join(ledger_dir, "candidates_*.jsonl*"))):
         m = _FILE.fullmatch(os.path.basename(p))
@@ -58,36 +57,49 @@ def build_obs(ledger_dir, through, start=None):
         if day in files:
             raise SystemExit(f"같은 날짜 원장이 둘이다(.jsonl 과 .jsonl.gz): {day}")
         files[day] = p
+    return files
+
+
+def read_day(path, day, c):
+    """하루 원장 → (시각순 [(scan_id, 스캔 행)], {scan_id: {게이트: 행}}). 버린 행은 c 에 센다(V02·V11 G1 판독 공용)."""
+    scans, gates = {}, defaultdict(dict)
+    for line in _lines(path):
+        try:
+            r = json.loads(line)
+        except ValueError:
+            c["skipped_lines"] += 1   # 쓰다가 죽어 잘린 줄(기록 계약) — 지우지 않고 건너뛴다
+            continue
+        kind = r.get("kind") if isinstance(r, dict) else None
+        sid = r.get("scan_id") if kind in ("scan", "gate") else None
+        if kind == "error":
+            c["error_rows"] += 1
+        elif not isinstance(sid, str):
+            c["unknown_rows"] += 1
+        elif kind == "gate":
+            if isinstance(r.get("gate"), str):
+                gates[sid][r["gate"]] = r
+            else:
+                c["unknown_rows"] += 1
+        elif (r.get("schema") != SCHEMA or not isinstance(r.get("at"), str) or r["at"][:10] != day
+              or not isinstance(r.get("candidates"), list) or sid in scans):
+            c["bad_scans"] += 1       # 다른 스키마·날짜 불일치·중복 scan_id 는 쓰지 않는다
+        else:
+            scans[sid] = r
+    c["orphan_gates"] += sum(len(g) for sid, g in gates.items() if sid not in scans)
+    return sorted(scans.items(), key=lambda kv: kv[1]["at"]), gates
+
+
+def build_obs(ledger_dir, through, start=None):
+    """원장 → (종목-일 관측, 통계). 읽히지 않는 줄·모르는 스키마·짝 없는 게이트 행은 버리고 센다.
+    start(포함)를 주면 그 전 날짜 파일은 읽지 않는다 — 겹치지 않는 판독 창(V03 5절)."""
+    files = ledger_files(ledger_dir, through, start)
     c = defaultdict(int)
     nulls, sources, sessions, per_day, obs = defaultdict(int), defaultdict(int), defaultdict(int), {}, []
     gate_n = {"regime": defaultdict(int), "cash": defaultdict(int), "entry_filter": defaultdict(int)}
     for day, path in files.items():
-        scans, gates = {}, defaultdict(dict)
-        for line in _lines(path):
-            try:
-                r = json.loads(line)
-            except ValueError:
-                c["skipped_lines"] += 1   # 쓰다가 죽어 잘린 줄(기록 계약) — 지우지 않고 건너뛴다
-                continue
-            kind = r.get("kind") if isinstance(r, dict) else None
-            sid = r.get("scan_id") if kind in ("scan", "gate") else None
-            if kind == "error":
-                c["error_rows"] += 1
-            elif not isinstance(sid, str):
-                c["unknown_rows"] += 1
-            elif kind == "gate":
-                if isinstance(r.get("gate"), str):
-                    gates[sid][r["gate"]] = r
-                else:
-                    c["unknown_rows"] += 1
-            elif (r.get("schema") != SCHEMA or not isinstance(r.get("at"), str) or r["at"][:10] != day
-                  or not isinstance(r.get("candidates"), list) or sid in scans):
-                c["bad_scans"] += 1       # 다른 스키마·날짜 불일치·중복 scan_id 는 쓰지 않는다
-            else:
-                scans[sid] = r
-        c["orphan_gates"] += sum(len(g) for sid, g in gates.items() if sid not in scans)
+        scans, gates = read_day(path, day, c)
         seen = set()
-        for sid, r in sorted(scans.items(), key=lambda kv: kv[1]["at"]):
+        for sid, r in scans:
             g = gates.get(sid, {})
             c["scans"] += 1
             c["candidate_rows"] += len(r["candidates"])

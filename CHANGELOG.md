@@ -1,5 +1,12 @@
 # QWQ AI Trader - Changelog
 
+## 2026-12-15 — V11 G1 판정 스크립트 (오프라인 연구 전용, 운영 변경 없음) ([사전 등록 4절](docs/research/v11-regime-g1-preregistration-2026-11-18.md))
+
+- `scripts/research/g1_regime_readout.py`: 사전 등록 2절의 규칙(75점 이상 첫 G1 관측 스캔, 보정 전일 종가 × 스캔 등락률 진입가, D+5 순수익, 날짜 블록 부트스트랩)을 옮겼다. 창 종료일의 5거래일 뒤가 아니면 멈추고, 차단 표본이 모자라면 수익을 계산하지 않는다. 합성 시험 `tests/test_g1_regime_readout.py`.
+- `candidate_ledger_readout.py`의 하루 원장 읽기를 공용 함수(`ledger_files`·`read_day`)로 뺐다. 실제 원장 21일·1,600행에서 출력이 전후 같다.
+- 건수 점검(수익 미계산): V02 창 1은 12/9에 찼다(11/17~12/9). G1 차단 표본은 64건·7일로 기준(100건·8일)에 못 미쳐 창 1의 G1 결론은 '판정 불가'다 — 창 2를 더해 다시 본다.
+- KRX Open API: 새 키로 바꿔 다시 확인했으나 401. 사유는 12/7의 `Unauthorized Key`에서 `Unauthorized API Call`로 바뀌었다(서비스별 이용신청 승인 여부 확인 필요).
+
 ## 2026-12-07 — KRX Open API 일별매매 로더 (오프라인 연구 전용, 운영 변경 없음) ([외부 API](docs/integrations/external-apis.md))
 
 - `scripts/research/krx_daily.py`: 날짜를 주면 그날 상장돼 있던 유가증권·코스닥 전 종목(지금은 상장폐지된 종목 포함)의 일봉을 받는다. 날짜·시장별 응답 원문을 `~/.cache/ai_trader/krx_daily/`에 두고 캐시에 있는 날은 호출하지 않는다. 엔진 `src/`는 건드리지 않았고 후보 선정 경로와 무관하다(V02 창 1 유지).
