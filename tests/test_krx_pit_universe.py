@@ -100,12 +100,21 @@ def test_split_already_adjusted_during_halt_is_not_adjusted_twice():
     (0.4, 1.0, 1), (0.4, None, 1),          # 주식수 그대로·모름 → 폭락은 손익
     (0.4, 1.2, 1), (0.4, 3.17, 1),          # 정지 중 증자 → 폭락은 손익
     (0.21, 5.0, 0.2), (0.45, 2.5, 0.4),     # 액면분할
+    (0.851, 1 / 5.992, 1), (0.5, 0.503, 1),  # 존속 비율이 정수분의 1인 인적분할(동국홀딩스 2023·F&F홀딩스 2021)
     (1.0, 2.0, 1),                          # 무상증자 신주가 정지 중 상장(권리락은 이미 보정) → 유령 +100% 금지
     (6.0, 0.1, 10), (1.0, 0.5, 2), (1.65, 1 / 3, 3),      # 감자: 이론가보다 낮게 재개한 만큼 손실이 남는다
     (0.95, 0.7, 1), (1.2, 0.37, 1), (2.4, 0.4, 2.5),      # 인적분할(주당 가치 유지) / 2.5:1 감자
 ])
 def test_resume_factor(observed, ratio, want):
     assert u.resume_factor(observed, ratio) == pytest.approx(want)
+
+
+def test_impossible_resume_gain_stops_until_disclosed(monkeypatch):
+    rows = [row("a", 1000, shares=1000), row("b", 1000, open_=0, volume=0, shares=1131), row("c", 7000, -700, open_=7700, shares=1131)]
+    with pytest.raises(ValueError, match="호가 범위"):
+        u.adjust(rows)
+    monkeypatch.setitem(u.DISCLOSED, (rows[0]["code"], "c"), 8.0)
+    assert closes(rows)[0] == pytest.approx([8000, 7000])
 
 
 def test_normal_days_are_untouched_and_unknown_base_is_refused():

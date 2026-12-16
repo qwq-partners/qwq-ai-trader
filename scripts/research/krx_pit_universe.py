@@ -36,6 +36,12 @@ from scripts.research import krx_daily  # noqa: E402
 CAP_MIN, CAP_MAX, TOP_N = 1e11, 5e12, 400
 BAD_NAME = re.compile("스팩|기업인수목적|리츠")
 SHARES_SAME = 0.005          # 상장주식수 변화가 이 안이면 '그대로'
+RESUME_RANGE = (0.49, 2.02)       # 재개 시가의 호가 범위 50~200% + 호가 단위 반올림
+AFTER_MARKET = "2026-09-14"       # KRX 애프터마켓 개장일 — 이날부터 공개 일봉(네이버 계열)의 종가는 20시 마지막 체결가다
+# 정지 중 두 가지가 겹쳐 주식수만으로 못 푸는 재개일 — 공시의 감자·분할 비율(기존 주주 1주 기준)
+DISCLOSED = {("001230", "2026-05-29"): 1 / 5,             # 5:1 액면분할 + 자사주 소각
+             ("016380", "2019-09-19"): 1 / (1 - 0.8601),  # 86.01% 감자 + 제3자배정 증자
+             ("071970", "2018-12-27"): 8.0}               # 8:1 병합 감자 + 제3자배정 증자
 CHECK_TOL, CHECK_MAX_SHARE = 0.005, 0.001
 CHECK_BIG = 0.05             # 이 이상 벌어진 날은 비율과 무관하게 하나씩 설명돼야 한다
 DELIST_REASON = "상장폐지 청산"
@@ -77,20 +83,26 @@ def members_on(schedule: list, day: str) -> list:
 def resume_factor(observed: float, ratio: float | None) -> float:
     """재개일(기준가 = 시가)의 보정 비율. observed = 기준가/전일 종가, ratio = 주식수 변화 배수. 나머지 차이는 실제 손익으로 남는다.
 
-    - 그대로·모름·어중간한 증가(정지 중 증자): 1. 증자를 분할로 보면 폭락이 지워진다
-    - 0.5 단위 배수로 증가(액면분할), 정수분의 1로 감소(감자·병합): 1/ratio. 관측값은 보지 않는다 —
-      가까운 쪽을 고르면 2:1 감자 뒤 반토막이 '변화 없음'이 된다
-    - 그 밖의 감소: 인적분할(1)과 2.5:1 같은 감자(1/ratio)를 주식수로 가를 수 없어 관측값에 가까운 쪽
+    - 주식수가 그대로거나 모르면 1
+    - 늘었으면: 0.5 단위 배수는 액면분할(1/ratio), 어중간하면 증자(1)
+    - 줄었으면: 정수분의 1은 감자·병합(1/ratio), 어중간하면 1(인적분할)과 1/ratio 중 가까운 쪽
+      정수분의 1이라도 그렇게 풀어 시가가 이론가의 절반에 못 미치면 인적분할·유상감자다(1)
+    거래소는 재개 시가를 평가가격의 50~200% 안에서만 정한다(업무규정 시행세칙 별표 1). 이를 넘는 이익이 남으면 틀린 해석이므로
+    오류로 멈춘다 — 공시에서 비율을 확인해 DISCLOSED 에 적는다. 이를 넘는 손실은 지우지 않고 남긴다(보수적).
     """
     if ratio is None or abs(ratio - 1) < SHARES_SAME:
         return 1.0
     inv = 1 / ratio
     if ratio > 1:
         # 기준가가 그대로면 이미 권리락으로 보정된 신주의 상장일이다 — 분할이면 기준가가 바뀐다
-        return inv if abs(ratio * 2 - round(ratio * 2)) < 0.01 and observed != 1 else 1.0
-    if round(inv) >= 2 and abs(inv / round(inv) - 1) < 0.01:
-        return inv
-    return min((1.0, inv), key=lambda f: abs(math.log(observed / f)))
+        f = inv if abs(ratio * 2 - round(ratio * 2)) < 0.01 and observed != 1 else 1.0
+    elif round(inv) >= 2 and abs(inv / round(inv) - 1) < 0.01:
+        f = inv if observed / inv >= RESUME_RANGE[0] else 1.0
+    else:
+        f = min((1.0, inv), key=lambda x: abs(math.log(observed / x)))
+    if observed / f > RESUME_RANGE[1]:
+        raise ValueError(f"재개일 이익이 호가 범위를 넘는다: 관측 {observed:.3f} 주식수 ×{ratio:.3f}")
+    return f
 
 
 def adjust(rows: list, days: list | None = None) -> tuple:
@@ -117,7 +129,7 @@ def adjust(rows: list, days: list | None = None) -> tuple:
             observed, kind = base / prev["close"], "ex"
             f = observed
             if halted and r["volume"] and r["open"] == base:
-                f = resume_factor(observed, ratio)
+                f = DISCLOSED.get((r["code"], r["date"])) or resume_factor(observed, ratio)
                 kind = "resume_gap" if ratio is not None and abs(ratio - 1) < SHARES_SAME else "resume_change"
             if base != prev["close"] or f != 1:      # 감자 뒤 기준가가 우연히 전일 종가와 같은 날도 사건이다
                 events.append({"code": r["code"], "date": r["date"], "observed": observed, "applied": f,
@@ -381,7 +393,12 @@ def check(args):
         with p.open("rb") as f:
             ref = pickle.load(f)
         seen += 1
-        miss, n = compare_returns(df["종가"], ref["종가"])
+        cut = [str(d)[:10] < AFTER_MARKET for d in df.index]
+        miss, n = compare_returns(df["종가"][cut], ref["종가"])
+        # 공식 종가(15:30)와 정의가 달라진 뒤로는 시가로 대조한다(직전 거래일의 시가부터)
+        tail = df["시가"].iloc[max(sum(cut) - 1, 0):]
+        more, m = compare_returns(tail, ref["시가"])
+        miss, n = miss + more, n + m
         total += n
         for d, x, y in miss:
             e = events.get((c, d))
