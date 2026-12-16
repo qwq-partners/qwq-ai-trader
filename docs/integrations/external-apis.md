@@ -263,6 +263,8 @@
 - 캐시: `~/.cache/ai_trader/krx_daily/<시장>_<YYYYMMDD>.json.gz`(원문). 원문·수정 일봉은 저장소에 올리지 않는다.
 - **상태(12/16): 실호출 미검증** — 이용신청 승인 대기. 필드명은 공개 구현과 대조한 것이고 우리 호출로 확인한 것이 아니다. 로더는 `OutBlock_1`·`ISU_CD`·`TDD_CLSPRC`가 없으면 예외로 멈춘다.
 
+> **일봉 종가의 뜻(2026-09-14~):** KRX 애프터마켓 개장 뒤 KIS 일봉(`FHKST03010100`, 시장 구분 `J`)·FDR·pykrx 수정주가의 종가는 공식 종가(15:30)가 아니라 애프터마켓을 포함한 종가다. 시가는 같고 ETF는 무관하다. 공식 종가는 KRX Open API와 KIS 현재가의 기준가(`stck_sdpr`, 다음 거래일)에 있다. [실측](../research/krx-pit-sepa-results-2026-12-17.md)
+
 ## 데이터 — FinanceDataReader 지수 일봉
 
 - FDR 0.9.110 `DataReader("KS11"/"KQ11"/"KS200")` 는 KRX 를 부르지 않고 GitHub `FinanceData/fdr_krx_data_cache` 연도별 CSV 를 읽는다.
