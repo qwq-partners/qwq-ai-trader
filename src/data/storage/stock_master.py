@@ -20,6 +20,9 @@ import asyncpg
 _stock_master_instance: Optional["StockMaster"] = None
 _executor = ThreadPoolExecutor(max_workers=2)
 
+# 이보다 적게 받은 편입 목록은 조회 실패로 보고 DB 의 기존 값을 유지한다 (정원의 90%)
+_MIN_MEMBERS = {"kospi200": 180, "kospi500": 450, "kosdaq150": 135}
+
 
 class StockMaster:
     """
@@ -299,6 +302,13 @@ class StockMaster:
 
                     # 시가총액 + KOSPI500/KOSDAQ150 폴백
                     if need_fdr_marcap and "Marcap" in df.columns and "MarketId" in df.columns:
+                        # 빈 시총 1건이 int() 에서 폴백 전체를 실패시켰다 (2026-12-03·04)
+                        n_all = len(df)
+                        df = df.dropna(subset=["Marcap"])
+                        if len(df) < n_all:
+                            logger.warning(f"[StockMaster/FDR폴백] 시가총액 빈값 {n_all - len(df)}개 제외")
+                        if len(df) < n_all * 0.95:   # 남은 종목만으로 상위 N 을 뽑으면 정원은 차도 목록이 틀린다
+                            raise ValueError(f"시가총액 빈값 과다 ({n_all - len(df)}/{n_all})")
                         df_kospi_fdr = df[df["MarketId"] == "STK"].copy()
                         df_kosdaq_fdr = df[df["MarketId"] == "KSQ"].copy()
 
@@ -370,12 +380,19 @@ class StockMaster:
             if ticker and len(ticker) == 6 and ticker.isdigit():
                 unique_stocks[ticker] = s
 
-        # 지수 멤버십 + 시총 플래그 추가
+        # 지수 멤버십 + 시총 플래그 추가. None = 이번에 못 받음 → 아래 UPSERT 가 기존 값을 유지한다
+        # (빈 결과로 덮어쓰면 매매 가능 유니버스가 비어 장중 후보가 전부 걸러진다 — 2026-12-04·07)
+        stale = []
+        for name, members in (("kospi200", kospi200), ("kospi500", kospi500), ("kosdaq150", kosdaq150)):
+            complete = len(members) >= _MIN_MEMBERS[name]
+            if not complete:
+                logger.warning(f"[StockMaster] {name} 편입 자료 부족({len(members)}개) — 기존 값 유지")
+                if name != "kospi200":       # KOSPI200 은 원천이 없어 늘 비고, 유니버스에도 쓰지 않는다
+                    stale.append(name)
+            for ticker, stock in unique_stocks.items():
+                stock[f"{name}_yn"] = ("Y" if ticker in members else "N") if complete else None
         for ticker, stock in unique_stocks.items():
-            stock["kospi200_yn"] = "Y" if ticker in kospi200 else "N"
-            stock["kospi500_yn"] = "Y" if ticker in kospi500 else "N"
-            stock["kosdaq150_yn"] = "Y" if ticker in kosdaq150 else "N"
-            stock["market_cap"] = market_caps.get(ticker, 0)
+            stock["market_cap"] = market_caps.get(ticker)
 
         # DB에 저장 (UPSERT: 증분 갱신)
         try:
@@ -402,15 +419,16 @@ class StockMaster:
                         INSERT INTO kr_stock_master
                         (ticker, corp_name, market, corp_cls, kospi200_yn, kosdaq150_yn,
                          kospi500_yn, market_cap, updated_at)
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                        VALUES ($1, $2, $3, $4, COALESCE($5::varchar, 'N'), COALESCE($6::varchar, 'N'),
+                                COALESCE($7::varchar, 'N'), COALESCE($8::bigint, 0), $9)
                         ON CONFLICT (ticker) DO UPDATE SET
                             corp_name = EXCLUDED.corp_name,
                             market = EXCLUDED.market,
                             corp_cls = EXCLUDED.corp_cls,
-                            kospi200_yn = EXCLUDED.kospi200_yn,
-                            kosdaq150_yn = EXCLUDED.kosdaq150_yn,
-                            kospi500_yn = EXCLUDED.kospi500_yn,
-                            market_cap = EXCLUDED.market_cap,
+                            kospi200_yn = COALESCE($5::varchar, kr_stock_master.kospi200_yn),
+                            kosdaq150_yn = COALESCE($6::varchar, kr_stock_master.kosdaq150_yn),
+                            kospi500_yn = COALESCE($7::varchar, kr_stock_master.kospi500_yn),
+                            market_cap = COALESCE($8::bigint, kr_stock_master.market_cap),
                             updated_at = EXCLUDED.updated_at
                         """,
                         rows,
@@ -423,7 +441,7 @@ class StockMaster:
             stats = await self.get_stats()
             logger.info(f"[StockMaster] 갱신 완료: {stats}")
 
-            return stats
+            return {**stats, "stale": stale} if stale else stats
 
         except asyncpg.PostgresError as e:
             logger.error(f"[StockMaster] DB 저장 실패: {e}")
