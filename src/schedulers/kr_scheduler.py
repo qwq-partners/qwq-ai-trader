@@ -7416,6 +7416,8 @@ JSON:
                     try:
                         logger.info("[종목마스터] 일일 갱신 시작...")
                         stats = await bot.stock_master.refresh_master()
+                        if stats and stats.get("stale"):   # 기존 목록으로 버티는 중 — 연속되면 아래에서 알린다
+                            raise RuntimeError(f"편입 자료 부족, 기존 값 유지: {stats['stale']}")
                         if stats:
                             logger.info(
                                 f"[종목마스터] 갱신 완료: "
