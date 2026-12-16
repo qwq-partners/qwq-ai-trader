@@ -5,10 +5,10 @@
 호출: GET https://data-dbg.krx.co.kr/svc/apis/sto/stk_bydd_trd?basDd=YYYYMMDD (유가증권), sto/ksq_bydd_trd (코스닥).
 키는 AUTH_KEY 헤더. 환경변수 KRX_API_KEY → 없으면 ~/.config/qwq-ai-trader/krx_api_key 파일(저장소 밖, 권한 600)에서 읽고
 어디에도 쓰지 않는다. 키가 갱신되면 그 파일만 덮어쓴다.
-캐시: ~/.cache/ai_trader/krx_daily/<시장>_<YYYYMMDD>.json (응답 원문). 캐시에 있는 날은 호출하지 않는다.
+캐시: ~/.cache/ai_trader/krx_daily/<시장>_<YYYYMMDD>.json.gz (응답 원문, 압축). 캐시에 있는 날은 호출하지 않는다.
 
 한계(쓰기 전에 읽을 것):
-- 가격은 수정주가가 아니다. 액면분할·감자·증자가 보정돼 있지 않아 수익률 계산 전에 상장주식수(shares) 변화로 걸러야 한다.
+- 가격은 수정주가가 아니다. 보정은 `krx_pit_universe.adjust` 가 한다(대비 change 는 조정된 기준가 대비라 종가 − 대비 = 기준가).
 - 종가는 KRX 정규장 종가다(NXT 통합 종가와 다를 수 있다).
 - 전일 자료는 다음 거래일 08:00 무렵 올라온다. 최근 7일 안의 빈 응답은 캐시하지 않는다.
 - 하루 호출 한도는 키당 10,000건(KRX 안내). 한 번 실행의 새 호출은 CALL_BUDGET 로 막는다.
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import gzip
 import json
 import os
 import time
@@ -34,6 +35,7 @@ CACHE_DIR = Path.home() / ".cache" / "ai_trader" / "krx_daily"
 CALL_BUDGET = 9000          # 키당 하루 10,000건 아래
 EMPTY_CACHE_AFTER_DAYS = 7  # 이보다 오래된 날의 빈 응답(휴장일)만 캐시한다
 FIELDS = {"open": "TDD_OPNPRC", "high": "TDD_HGPRC", "low": "TDD_LWPRC", "close": "TDD_CLSPRC",
+          "change": "CMPPREVDD_PRC", "rate": "FLUC_RT",
           "volume": "ACC_TRDVOL", "value": "ACC_TRDVAL", "mktcap": "MKTCAP", "shares": "LIST_SHRS"}
 COLUMNS = ["date", "market", "code", "name", *FIELDS]
 
@@ -71,8 +73,11 @@ def parse_rows(doc: dict, market: str, day: date) -> list:
         code = str(r.get("ISU_CD") or "").strip()
         if not code or "TDD_CLSPRC" not in r:
             raise ValueError(f"KRX 행에 필수 필드가 없다({market} {day:%Y%m%d}): {sorted(r)[:8]}")
-        out.append({"date": day.isoformat(), "market": market, "code": code, "name": r.get("ISU_NM"),
-                    **{k: _num(r.get(f)) for k, f in FIELDS.items()}})
+        row = {"date": day.isoformat(), "market": market, "code": code, "name": r.get("ISU_NM"),
+               **{k: _num(r.get(f)) for k, f in FIELDS.items()}}
+        if (row["change"] or 0) * (row["rate"] or 0) < 0:     # 부호가 빠진 대비로 기준가를 만들면 전부 틀린다
+            raise ValueError(f"KRX 대비·등락률 부호가 다르다({market} {day:%Y%m%d} {code})")
+        out.append(row)
     return out
 
 
@@ -85,9 +90,9 @@ def _http_get(url: str, headers: dict):
 def fetch_day(day: date, market: str, key: str, *, cache_dir: Path = CACHE_DIR, get=_http_get,
               today: date | None = None, calls: list | None = None) -> list:
     """그날 그 시장의 전 종목 행. 캐시에 있으면 호출하지 않는다."""
-    path = Path(cache_dir) / f"{market}_{day:%Y%m%d}.json"
+    path = Path(cache_dir) / f"{market}_{day:%Y%m%d}.json.gz"
     if path.exists():
-        return parse_rows(json.loads(path.read_text(encoding="utf-8")), market, day)
+        return parse_rows(json.loads(gzip.decompress(path.read_bytes())), market, day)
     if calls is not None:
         if len(calls) >= CALL_BUDGET:
             raise RuntimeError(f"이번 실행의 호출 한도 {CALL_BUDGET}건 도달 — 다시 실행하면 캐시 뒤부터 이어 받는다")
@@ -104,7 +109,7 @@ def fetch_day(day: date, market: str, key: str, *, cache_dir: Path = CACHE_DIR, 
     if rows or (today - day).days > EMPTY_CACHE_AFTER_DAYS:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+        tmp.write_bytes(gzip.compress(json.dumps(doc, ensure_ascii=False).encode("utf-8")))
         tmp.replace(path)
     return rows
 
