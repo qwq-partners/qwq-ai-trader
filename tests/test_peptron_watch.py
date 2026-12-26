@@ -335,6 +335,14 @@ def test_auth_is_required_everywhere(store, cfg):
     assert Config.from_env({"PEPTRON_API_KEY": KEY, "PEPTRON_RECIPIENTS": "가, 나"}).recipients == ("가", "나")
 
 
+def test_plain_http_from_outside_is_refused(store, cfg):
+    async def go():
+        async with TestClient(TestServer(make_app(cfg, store, collect=False))) as c:
+            return [(await c.get(f"{openapi.BASE}/{p}", headers={"X-API-Key": KEY} | h)).status
+                    for p in ("events", "docs") for h in ({"X-Forwarded-Proto": "http"}, {"X-Forwarded-Proto": "https"}, {})]
+    assert asyncio.run(go()) == [403, 200, 200] * 2
+
+
 def test_alert_ledger_order_claim_and_dedupe(store, cfg, clock):
     b = "/v1/peptron/alerts"
     first = news(store, "펩트론, 릴리와 기술이전 본계약 체결")

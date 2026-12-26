@@ -147,6 +147,8 @@ def fail(status, code, message, **extra):
 
 @web.middleware
 async def guard(request, handler):
+    if request.headers.get("X-Forwarded-Proto") == "http":       # 앞단(Cloudflare)이 붙인다. 받아 주면 키가 계속 암호화 없이 오간다
+        return fail(403, "https_required", "https:// 로 시작하는 주소로 불러야 함 — http 로 보내면 키가 암호화되지 않음")
     given = request.headers.get("X-API-Key", "")
     if request.path not in PUBLIC and not hmac.compare_digest(given.encode("utf-8", "surrogateescape"), request.app["cfg"].api_key.encode()):
         return fail(401, "unauthorized", "X-API-Key 가 없거나 틀림", docs=f"{BASE}/openapi.json")

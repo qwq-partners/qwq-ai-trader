@@ -4,7 +4,7 @@
 
 **호출하는 에이전트에게는 명세 주소와 API 키만 주면 된다.** `/v1/peptron/docs`(Swagger 화면)와 `/v1/peptron/openapi.json`(OpenAPI 3.1)은 키 없이 열리고, 부르는 순서·알림 규칙·필드 뜻이 그 안에 있다. 이 문서는 운영자용이다.
 
-**상태(2026-12-26):** 15:53 KST에 서비스를 시작했다(커밋 `047d6b7a`). 첫 수집 결과는 정상 18·접근불가 6·미설정 1이고, 12/25까지의 자료는 기준선으로 들어가 알림 후보가 0건이다. 남은 것은 외부 주소 연결(3절)과 첫 거래일 12/28 확인([체크포인트](../operations/monitoring-checkpoints.md))이다.
+**상태(2026-12-26):** 15:53 KST에 서비스를 시작했다(커밋 `047d6b7a`). 첫 수집 결과는 정상 18·접근불가 6·미설정 1이고, 12/25까지의 자료는 기준선으로 들어가 알림 후보가 0건이다. 16:16에 외부 주소를 연결했다. 남은 것은 첫 거래일 12/28 확인([체크포인트](../operations/monitoring-checkpoints.md))이다.
 
 ## 1. 먼저 확인한 것
 
@@ -58,7 +58,10 @@ bash scripts/ops/peptron_watch/install.sh <커밋>        # 갱신. 이전 커�
 
 ### 외부에서 부르기
 
-서버는 `127.0.0.1:8787`에만 열린다. 밖에서 부르려면 봇 대시보드가 쓰는 Cloudflare Tunnel에 하위 도메인을 하나 더한다. 이 터널의 경로는 서버가 아니라 Cloudflare 대시보드에서만 바꿀 수 있다: Networking → Tunnels → 해당 터널 → Routes → Add route → Published application에서 하위 도메인을 정하고 Service URL을 `http://localhost:8787`로 둔다. 정한 주소를 `PEPTRON_PUBLIC_URL`에 적으면 명세의 서버 주소로 나간다.
+서버는 `127.0.0.1:8787`에만 열린다. 밖에서 부르려면 봇 대시보드가 쓰는 Cloudflare Tunnel에 하위 도메인을 하나 더한다. 이 터널의 경로는 서버가 아니라 Cloudflare 대시보드에서만 바꿀 수 있다: Networking → Tunnels → 해당 터널 → Routes → Add route → Published application에서 하위 도메인을 정하고 Service URL을 `http://localhost:8787`로 둔다. 정한 주소를 `PEPTRON_PUBLIC_URL`에 적으면 명세의 서버 주소로 나간다. Lightsail 방화벽과 UFW의 포트는 열지 않는다.
+
+- 밖에서 `http://`로 부르면 403(`https_required`)으로 거절한다. 받아 주면 키가 암호화 없이 오간다.
+- 파이썬 `urllib`의 기본 `User-Agent`는 Cloudflare가 403(`error code: 1010`)으로 막는다. 에이전트는 `User-Agent`에 자기 이름을 넣는다. curl·requests·httpx·aiohttp·node·axios·Go 기본값은 통과한다(12/26 확인).
 
 ### 환경변수
 
@@ -216,7 +219,7 @@ POST /v1/peptron/alerts/1/close         {"reason": "후속 정정으로 종료"}
 - 선점한 뒤 10분 넘게 결과가 없으면 409가 누가 언제 선점했는지 알려 준다. 실제로 가지 않았음을 확인한 쪽만 `"takeover": true`로 넘겨받는다.
 - `event_id` 없이 만들려면 `dedupe_key`·`title`·`category`·`trust`가 모두 필요하다. `event_id`와 `dedupe_key`는 함께 쓸 수 없다.
 
-오류 형식은 `{"error": {"code": "bad_request", "message": "…"}}`이고 상태 코드는 400·401·404·405·409·413·500이다. 401에는 명세 경로 `docs`가 함께 온다.
+오류 형식은 `{"error": {"code": "bad_request", "message": "…"}}`이고 상태 코드는 400·401·403·404·405·409·413·500이다. 401에는 명세 경로 `docs`가 함께 온다.
 
 ## 5. 출처별 방식과 한계
 
