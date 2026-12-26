@@ -55,6 +55,19 @@ journalctl -u qwq-ai-trader -f
 journalctl -u qwq-ai-trader -n 50 --no-pager
 ```
 
+## 펩트론 수집 API 서비스 (`peptron-watch`, 2026-12-26~)
+
+봇과 별도인 읽기 전용 서비스다. 봇을 재시작해도 영향이 없고, 이 서비스를 꺼도 봇은 그대로다. 설치·갱신·되돌리기·외부 연결은 [문서 3절](../integrations/peptron-watch-api.md#3-설치와-운영)이 정본이다.
+
+```bash
+systemctl is-active peptron-watch
+journalctl -u peptron-watch -n 50 --no-pager      # 정상이면 요청 로그는 남지 않는다
+sudo systemctl disable --now peptron-watch        # 끄기
+```
+
+- 시세만 실패하면 `sources/health`의 사유를 본다. 토큰 만료라면 이 서비스가 아니라 토큰을 갱신하는 봇을 먼저 확인한다.
+- 봇의 `.env`에서 DART·네이버·KIS 키를 바꾸면 `/etc/peptron-watch/env`도 고치고 이 서비스를 다시 시작한다.
+
 ## 코드 변경 프로토콜
 
 > 서버 안에서의 배포·점검·PR은 프로젝트 스킬로 고정됨 (2026-09-10): `/deploy-local`
