@@ -1,5 +1,6 @@
 # QWQ AI Trader — 기술 문서
 
+- [펩트론(087010) 읽기 전용 수집 API (2026-12-26)](integrations/peptron-watch-api.md): 엔진과 별도인 systemd 서비스 `peptron-watch`. 설치·환경변수, 응답 예시, 출처별 한계, 기존 점검에서 옮기는 순서. 호출하는 쪽 설명은 서버의 `/v1/peptron/docs`.
 - [상장폐지 종목을 넣은 7년 SEPA 재실행 결과 (2026-12-17)](research/krx-pit-sepa-results-2026-12-17.md): 엣지 미입증 유지, MA200 아래 가설 유지(입증 아님), 생존 편향 크기. 9/14 이후 공개 일봉 종가가 공식 종가와 다른 것도 확인.
 - [KRX 일봉의 용도와 시점 정합 SEPA 재실행 사전 등록 (2026-12-16)](research/krx-pit-sepa-preregistration-2026-12-16.md): 상장폐지 종목을 포함한 7년 재실행의 계산 방법·관문·판정 규칙(실자료 수신 전 고정).
 - [V11 레짐 현황·G1 판정 사전 등록 (2026-11-18)](research/v11-regime-g1-preregistration-2026-11-18.md): 레짐을 재는 곳 여섯 군데 현황, G1 차단 효과 판정 규칙(V02 창 1 판독과 같은 날)

@@ -72,6 +72,8 @@
 
 **2026-10-01 작업 브랜치 — WS 호가 관측 입력 정정(미배포):** `kis_websocket`의 H0STASP0/H0NXASP0 최우선 잔량을 0-based 23/33으로 수정했다. 기존 4/14는 2호가 가격이다. [KIS 공식 KRX 필드](https://raw.githubusercontent.com/koreainvestment/open-trading-api/main/examples_llm/domestic_stock/asking_price_krx/asking_price_krx.py), [공식 NXT 필드](https://raw.githubusercontent.com/koreainvestment/open-trading-api/main/examples_llm/domestic_stock/asking_price_nxt/asking_price_nxt.py)를 10-01 확인했다. TR·BSOP_HOUR 원문·HOUR_CLS_CODE·프레임 건수와 aware 수신시각을 metadata로 보존한다. HHMMSS의 거래일은 추정하지 않으며 source_as_of=null이다. 복수 레코드 분할·세션/VI 확정은 미구현, 기존 Event.timestamp/체결가/REST 매도호가 경로는 변경하지 않았다. run_trader에 기본 None 관측기용 콜백만 추가했으며 추가 구독·조회·운영 수집은 없다. 과거 손실과의 인과관계를 입증한 수정이 아니다.
 
+같은 appkey를 쓰는 별도 프로세스가 하나 있다: [펩트론 수집 API](peptron-watch-api.md)(서비스 `peptron-watch`, 2026-12-26~). 시세 조회 4종만 부르고(거래일 07:30~20:00에는 분당 약 1회, 그 밖에는 3시간 이상 간격), 봇의 토큰 파일을 읽기만 한다. EGW00201(초당 한도)을 조사할 때 함께 센다.
+
 ### KR (src/execution/broker/kis_kr.py)
 - 실시간 호가, 일봉/분봉 캔들
 - 주문 실행 (매수/매도), 체결 확인
