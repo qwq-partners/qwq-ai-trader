@@ -31,12 +31,12 @@
 | V11 레짐 단일화·G1 검증 | 사전 등록 DONE(11/18) — 레짐을 재는 곳 여섯 군데 현황과 G1 판정 규칙을 자료가 쌓이기 전에 고정. 판정 스크립트 `scripts/research/g1_regime_readout.py`(12/15). 창 1 결론은 '판정 불가'(12/16, 차단 60건·7일 — 기준 100건·8일)이고 창 2를 더해 다시 본다. 단일화 구현은 그 뒤(사용자 결정). [사전 등록](docs/research/v11-regime-g1-preregistration-2026-11-18.md) |
 | V12 계좌 기준선 | 미정(사용자 결정 11/16). 500만 원 이상 여유현금이 입금돼 거래가 시작되는 시점을 기준선으로 한다 |
 
-V01~V05가 끝날 때까지 보고서·라우팅·인프라의 새 작업은 하지 않는다(사용자가 명시 승인한 것만 예외 — V06·V07, 12/7 KRX 일봉 로더와 12/16 시점 정합 SEPA 도구(오프라인 연구 전용 `scripts/research/krx_daily.py`·`krx_pit_universe.py`), 12/26 펩트론 수집 API).
+V01~V05가 끝날 때까지 보고서·라우팅·인프라의 새 작업은 하지 않는다(사용자가 명시 승인한 것만 예외 — V06·V07, 12/7 KRX 일봉 로더와 12/16 시점 정합 SEPA 도구(오프라인 연구 전용 `scripts/research/krx_daily.py`·`krx_pit_universe.py`), 12/26 펩트론 수집 API와 12/30 그 개선).
 
 **운영.**
 - 운영 서버는 이 AWS 호스트이고 시각은 KST다. 운영 checkout은 `/home/ubuntu/projects/qwq-ai-trader`(여기서 개발하지 않는다), 서비스는 systemd `qwq-ai-trader`.
 - 최근 배포: `430b058e`(2026-12-16 23:36:35 KST — 종목마스터 덮어쓰기 수정(PR #396), 엔진 변경은 이 수정뿐, 서버 직렬 전체 10,969 passed, 롤백 없음). 문서만 바뀐 커밋은 재배포하지 않는다.
-- 펩트론 수집 API(`tools/peptron_watch/`, 12/26 사용자 승인·15:53~ 실행 중): 엔진과 별도인 읽기 전용 systemd 서비스 `peptron-watch`(127.0.0.1:8787, 코드 `/opt/peptron-watch`, 설정 `/etc/peptron-watch/env`). 봇 배포와 무관하고, 갱신은 `scripts/ops/peptron_watch/install.sh <커밋>`이다. 저장소가 공개라 수신자 이름·키는 설정 파일에만 둔다([문서](docs/integrations/peptron-watch-api.md)).
+- 펩트론 수집 API(`tools/peptron_watch/`, 12/26 사용자 승인·15:53~ 실행 중): 엔진과 별도인 읽기 전용 systemd 서비스 `peptron-watch`(127.0.0.1:8787, 코드 `/opt/peptron-watch`, 설정 `/etc/peptron-watch/env`). 봇 배포와 무관하고, 갱신은 `scripts/ops/peptron_watch/install.sh <커밋>`이다. 저장소가 공개라 수신자 이름·키는 설정 파일에만 둔다([문서](docs/integrations/peptron-watch-api.md)). 12/30 명세 1.1.0(단계별 시각·`events?wait=` 롱폴링·묶음 조회)은 소스만 있고 운영은 `5f6764a9` 그대로다 — 반영은 사용자 승인 뒤.
 - 배포는 장외에만 한다(평일 09:00~15:30 KST는 배포 스크립트가 거부). 배포 검증 중에는 같은 호스트에서 다른 pytest를 돌리지 않는다.
 - 운영 checkout의 `config/evolved_overrides.yml`에는 사용자 소유의 미커밋 수정이 있다(갭 전략 배분 5% — 저장소 커밋본은 15%). 되돌리지 않는다.
 

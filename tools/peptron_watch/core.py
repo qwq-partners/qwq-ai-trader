@@ -4,12 +4,15 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+log = logging.getLogger("peptron_watch")
 
 KST = timezone(timedelta(hours=9))
 SYMBOL = "087010"
@@ -96,6 +99,14 @@ LABELS = {t: label for t, label, _ in _TAGS + _INFO_TAGS} | {
     "price_only": "단순 시세", "ad": "광고·리딩방", "price_move": "주가 ±10%", "trading_state": "거래 상태 변경",
     "source_outage": "출처 장애", "source_recovered": "출처 회복", "other": "기타"}
 ALERT_TAGS = frozenset(t for t, _, _ in _TAGS) | {"price_move", "trading_state"}
+# 후보 판정을 정한 규칙의 이름. 이름은 응답(alert_hint.matched_rules)에 나가므로 바꾸지 않는다
+HINT_RULES = ("baseline", "recovery_of_unalerted_outage", "source_state_change", "ad", "unverified_source", "unclassified_disclosure",
+              "no_alert_category", "official_confirmation", "duplicate_report", "baseline_followup", "price_commentary",
+              "body_mention_only", "alert_category")
+_OWN_KINDS = ("market", "source_health")      # 수집기가 만든 사건 — published_at 은 원천의 시각이 아니라 감지 시각이다
+# 게시 시각을 분 단위로 믿을 수 있다고 확인한 출처(2026-12-30 운영 자료: 네이버 뉴스 456건의 시:분이 287가지, 디시 58건이 57가지,
+# 초는 모두 00). RSS 출처(릴리·페링·구글)는 표본이 1건이라 확인하지 못했다 — 날짜까지만 믿는다
+_MINUTE_SOURCES = ("naver_news", "naver_news_terms", "dcinside")
 
 
 def classify(title: str) -> list[str]:
@@ -188,6 +199,12 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(_SCHEMA)
         self.baseline_until, self.clock = baseline_until, clock
+        if "api_visible_at" not in {c[1] for c in self.db.execute("PRAGMA table_info(items)")}:
+            self.db.execute("ALTER TABLE items ADD COLUMN api_visible_at TEXT")
+        if self.fact("api_visible_from")[1] is None:
+            self.put_fact("api_visible_from", True)
+        # 이 시각 전에 수집된 행은 언제 처음 응답에 나갔는지 알 수 없다 — 추정하지 않고 null 로 둔다
+        self.visible_from = self.fact("api_visible_from")[1]
 
     def _tx(self):
         store = self
@@ -254,8 +271,12 @@ class Store:
              json.dumps(extra, ensure_ascii=False)))
         return True
 
-    def items(self, kinds=None, since=None, after=0, limit=200, baseline=True, terms=None):
+    def items(self, kinds=None, since=None, after=0, limit=200, baseline=True, terms=None, cluster=None, expose=False):
+        """expose=True 는 API 응답으로 내보낸다는 뜻이다 — 처음 나가는 항목에 api_visible_at 을 적는다."""
         sql, args = "SELECT * FROM items WHERE seq>?", [after]
+        if cluster:
+            sql += " AND cluster_id=?"
+            args.append(cluster)
         if kinds:
             sql += f" AND kind IN ({','.join('?' * len(kinds))})"
             args += list(kinds)
@@ -274,50 +295,67 @@ class Store:
         page, more = out[:limit], len(out) > limit
         # 남은 것이 없으면 조건에 걸리지 않은 행도 모두 지나간 것이다 — 빈 결과에서도 커서를 끝까지 옮긴다
         end = page[-1]["seq"] if more else self.db.execute("SELECT max(?, coalesce(max(seq), 0)) FROM items", (after,)).fetchone()[0]
-        return [self.view(r) for r in page], end, more
+        stamp = iso(self.clock()) if expose and page else None
+        if stamp:
+            try:
+                self.db.execute("UPDATE items SET api_visible_at=? WHERE api_visible_at IS NULL AND collected_at>=? AND seq IN "
+                                f"({','.join('?' * len(page))})", (stamp, self.visible_from, *(r["seq"] for r in page)))
+            except sqlite3.Error as e:        # 디스크가 차도 목록은 읽혀야 한다. 저장하지 못한 시각은 응답에도 싣지 않는다
+                log.warning("api_visible_at 기록 실패(%s) — 목록은 그대로 응답", type(e).__name__)
+                stamp = None
+        return [self.view(r, stamp) for r in page], end, more
 
-    def view(self, r) -> dict:
+    def view(self, r, stamp=None) -> dict:
         cats, extra = json.loads(r["categories"]), json.loads(r["extra"])
         size, old = self.db.execute("SELECT count(*), max(baseline) FROM items WHERE cluster_id=?", (r["cluster_id"],)).fetchone()
-        hint, why = self._hint(r, cats, bool(old))
+        hint, why, rule = self._hint(r, cats, bool(old))
+        own = r["kind"] in _OWN_KINDS
         return {
             "seq": r["seq"], "id": r["id"], "kind": r["kind"], "source": r["source"], "source_key": r["source_key"],
             "title": r["title"], "url": r["url"], "published_at": r["published_at"], "published_date": r["published_date"],
             "published_note": None if r["published_at"] else (r["time_note"] or "출처가 게시 시각을 제공하지 않음"),
-            "collected_at": r["collected_at"], "updated_at": r["updated_at"], "trust": r["trust"],
+            "source_published_at": None if own else r["published_at"],
+            "time_precision": None if own else "minute" if r["published_at"] and r["source"] in _MINUTE_SOURCES
+            else "date" if r["published_date"] else None,
+            "collected_at": r["collected_at"], "updated_at": r["updated_at"],
+            "api_visible_at": r["api_visible_at"] or (stamp if stamp and r["collected_at"] >= self.visible_from else None),
+            "trust": r["trust"],
             "categories": cats, "category_labels": [LABELS[c] for c in cats],
             "needs_review": _MIXED <= set(cats),
-            "cluster": {"id": r["cluster_id"], "role": r["cluster_role"], "size": size, "includes_baseline": bool(old)},
+            "cluster": {"id": r["cluster_id"], "role": r["cluster_role"], "size": size, "includes_baseline": bool(old),
+                        "is_head": r["cluster_role"] in ("representative", "none")},
             "baseline": bool(r["baseline"]), "relevance": r["relevance"],
-            "alert_hint": {"candidate": hint, "reason": why}, "details": extra}
+            "alert_hint": {"candidate": hint, "reason": why,
+                           "matched_rules": [rule] + [f"category:{c}" for c in cats if c in ALERT_TAGS]},
+            "details": extra}
 
     @staticmethod
     def _hint(r, cats, cluster_known):
         if r["baseline"]:
-            return False, "기준선에 이미 있는 항목"
+            return False, "기준선에 이미 있는 항목", "baseline"
         if r["kind"] == "source_health":
             if "source_recovered" in cats and not json.loads(r["extra"]).get("outage_alerted"):
-                return False, "알린 적 없는 장애의 회복"
-            return True, "출처 상태 변경"
+                return False, "알린 적 없는 장애의 회복", "recovery_of_unalerted_outage"
+            return True, "출처 상태 변경", "source_state_change"
         if "ad" in cats:
-            return False, "광고·리딩방 의심"
+            return False, "광고·리딩방 의심", "ad"
         if r["trust"] == UNVERIFIED:
-            return False, "미확인 출처 — 단독으로 즉시 알림 대상이 아님"
+            return False, "미확인 출처 — 단독으로 즉시 알림 대상이 아님", "unverified_source"
         if not ALERT_TAGS & set(cats):
             if r["kind"] == "disclosure" and "dividend_meeting" not in cats:
-                return True, "분류되지 않은 새 공시 — 원문 확인 필요"
-            return False, "즉시 알림 카테고리가 아님"
+                return True, "분류되지 않은 새 공시 — 원문 확인 필요", "unclassified_disclosure"
+            return False, "즉시 알림 카테고리가 아님", "no_alert_category"
         if r["cluster_role"] == "confirmation":
-            return True, "보도만 있던 사건을 공식 출처가 확인"
+            return True, "보도만 있던 사건을 공식 출처가 확인", "official_confirmation"
         if r["cluster_role"] == "duplicate":
-            return False, "같은 사건의 중복 보도"
+            return False, "같은 사건의 중복 보도", "duplicate_report"
         if cluster_known:
-            return False, "기준선 사건의 후속 보도"
+            return False, "기준선 사건의 후속 보도", "baseline_followup"
         if r["trust"] == REPORTED and _PRICE.search(r["title"]) and _HOPE.search(r["title"]):
-            return False, "기대감을 다룬 시세 기사(새 사실 없음)"
+            return False, "기대감을 다룬 시세 기사(새 사실 없음)", "price_commentary"
         if r["relevance"] == "body":
-            return False, "제목에 회사·제품명이 없음(본문 언급)"
-        return True, "즉시 알림 카테고리"
+            return False, "제목에 회사·제품명이 없음(본문 언급)", "body_mention_only"
+        return True, "즉시 알림 카테고리", "alert_category"
 
     def has(self, source, key) -> bool:
         return self.db.execute("SELECT 1 FROM items WHERE source=? AND source_key=?", (source, key)).fetchone() is not None

@@ -1,5 +1,7 @@
 """펩트론 읽기 전용 수집 API — 네트워크 없이 규칙과 HTTP 계약을 확인한다."""
 import asyncio
+import inspect
+import re
 import signal
 from datetime import date, datetime, timedelta
 
@@ -8,9 +10,10 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from tools.peptron_watch import openapi, server
 from tools.peptron_watch import sources as src
+from tools.peptron_watch.__main__ import main as serve_main
 from tools.peptron_watch.__main__ import seed
-from tools.peptron_watch.core import (BLOCKED, CONFIRMED, DOWN, KST, OK, REPORTED, UNVERIFIED, Store, classify, normalize_url,
-                                      parse_time, same_story)
+from tools.peptron_watch.core import (BLOCKED, CONFIRMED, DOWN, HINT_RULES, KST, OK, REPORTED, UNVERIFIED, Store, classify,
+                                      normalize_url, parse_time, same_story)
 from tools.peptron_watch.server import Config, interval, make_app, run_once
 
 KEY = "k" * 32
@@ -356,6 +359,8 @@ def test_alert_ledger_order_claim_and_dedupe(store, cfg, clock):
     r = call(cfg, store, step("수신자1", "claimed", "A"), step("수신자1", "claimed", "B"), step("수신자1", "sent", "A"), step("수신자1", "sent", "A"),
              step("수신자2", "claimed", "A"))
     assert [s for s, _ in r] == [200, 409, 200, 409, 200] and r[2][1]["alert"]["next_recipient"] == "수신자2"
+    done = r[2][1]["alert"]["deliveries"][0]                    # 선점·발송 시각이 장부에 남는다
+    assert done["claimed_at"] == done["sent_at"] == "2026-12-28T10:00:00+09:00" and r[4][1]["alert"]["deliveries"][2]["claimed_at"] is None
     assert call(cfg, store, step("수신자2", "claimed", "A"))[0][0] == 409      # 이름이 같은 다른 실행도 막는다
     clock.tick(minutes=11)                                     # 결과 없이 10분이 지나면 '보냈는지 모름' — 확인했다고 밝혀야 넘겨받는다
     s, j = call(cfg, store, step("수신자2", "claimed", "B"))[0]
@@ -489,3 +494,138 @@ def test_a_dead_collector_ends_the_process(monkeypatch):
         await asyncio.sleep(0.01)
     asyncio.run(go())
     assert sent == [signal.SIGTERM]
+
+
+# ── 단계별 시각·롱폴링·묶음 조회 (2026-12-30) ─────────────────────────
+def test_stage_timestamps_never_guess(store, cfg, clock):
+    for n in src.SOURCES:
+        store.report(n, count=0)
+    timed = news(store, "펩트론, 릴리와 기술이전 본계약 체결", at=clock() - timedelta(minutes=3))
+    src.add_disclosure(store, "20261228000123", "주요사항보고서", date(2026, 12, 28))
+    store.add(kind="community", source="naver_cafe", key="c1", title="펩트론 글", trust=UNVERIFIED, cluster=False)
+    src.market_events(store, cfg, Q, Q)
+    got = {i["source"]: i for i in store.items()[0]}
+    assert (timed["source_published_at"], timed["time_precision"]) == ("2026-12-28T09:57:00+09:00", "minute")
+    assert (got["dart"]["source_published_at"], got["dart"]["time_precision"]) == (None, "date")
+    assert (got["naver_cafe"]["source_published_at"], got["naver_cafe"]["time_precision"]) == (None, None)
+    rss = news(store, "Lilly and Peptron announce", kind="counterparty", source="lilly", cluster=False)      # 시각의 정밀도를 확인하지 못한 출처
+    assert rss["source_published_at"] == "2026-12-28T10:00:00+09:00" and rss["time_precision"] == "date"
+    # 주가 사건의 published_at 은 감지 시각이다 — 원천이 준 시각인 것처럼 내보내지 않는다
+    assert got["kis_quote"]["published_at"] and (got["kis_quote"]["source_published_at"], got["kis_quote"]["time_precision"]) == (None, None)
+    assert {i["api_visible_at"] for i in got.values()} == {None}       # 아직 응답에 나간 적이 없다
+    url = "/v1/peptron/events?include_baseline=true"
+    first = call(cfg, store, ("GET", url, None))[0][1]["items"]
+    clock.tick(minutes=5)
+    assert len(first) == 5 and {i["api_visible_at"] for i in first} == {"2026-12-28T10:00:00+09:00"}
+    assert call(cfg, store, ("GET", url, None))[0][1]["items"] == first       # 처음 나간 시각은 다시 불러도 바뀌지 않는다
+    assert {r for i in first for r in i["alert_hint"]["matched_rules"][:1]} <= set(HINT_RULES)
+    assert set(re.findall(r'return (?:True|False), "[^"]+", "(\w+)"', inspect.getsource(Store._hint))) == set(HINT_RULES)
+
+
+def test_listing_survives_a_database_that_cannot_be_written(store, cfg):
+    news(store, "펩트론, 릴리와 기술이전 본계약 체결")
+    store.db.execute("PRAGMA query_only=ON")                    # 디스크가 찼을 때처럼 쓰기만 실패한다
+    status, body = call(cfg, store, ("GET", "/v1/peptron/events", None))[0]
+    store.db.execute("PRAGMA query_only=OFF")
+    assert status == 200 and [i["api_visible_at"] for i in body["items"]] == [None]      # 저장하지 못한 시각은 싣지 않는다
+
+
+def test_old_database_gains_the_column_without_inventing_times(tmp_path, clock):
+    path = tmp_path / "watch.sqlite3"
+    old = Store(path, BASE, clock)
+    news(old, "펩트론, 오송 제2공장 착공 시작")
+    old.db.execute("ALTER TABLE items DROP COLUMN api_visible_at")       # 2026-12-26 배포본이 만든 자료의 모양
+    old.db.execute("DELETE FROM facts WHERE name='api_visible_from'")
+    old.db.close()
+    half = Store(path, BASE, clock)                             # 열만 생기고 기록 시작 시각이 없는 채로 멈췄어도 다음에 채운다
+    half.db.execute("DELETE FROM facts WHERE name='api_visible_from'")
+    half.db.close()
+    clock.tick(hours=1)
+    s = Store(path, BASE, clock)
+    news(s, "펩트론, 릴리와 기술이전 본계약 체결")
+    before, after = s.items(expose=True)[0]
+    assert before["api_visible_at"] is None and after["api_visible_at"] == "2026-12-28T11:00:00+09:00"
+    s.db.close()
+    again = Store(path, BASE, clock)                                    # 다시 열어도 기록 시작 시각은 그대로다
+    assert again.visible_from == "2026-12-28T11:00:00+09:00"
+    again.db.close()
+
+
+def test_long_poll_answers_on_arrival_and_never_holds_an_unchecked_list(store, cfg, monkeypatch):
+    monkeypatch.setattr(server, "POLL", 0.02)
+    for n in src.SOURCES:
+        store.report(n, count=0)
+    b, head = "/v1/peptron", {"X-API-Key": KEY}
+
+    async def go():
+        app = make_app(cfg, store, collect=False)
+        async with TestClient(TestServer(app)) as c:
+            loop = asyncio.get_running_loop()
+
+            async def timed(path):
+                began, r = loop.time(), await c.get(b + path, headers=head)
+                return r.status, await r.json(), loop.time() - began
+            known = lambda: store.add(kind="seed", source="seed", key="s1", title="이미 알려진 일", trust=CONFIRMED, baseline=True,
+                                      day=date(2026, 12, 23))
+            loop.call_later(0.2, known)                                 # 걸러지는 항목만 오면 계속 기다리고, 커서는 끝으로 간다
+            idle = await timed("/events?wait=1")
+            loop.call_later(0.2, news, store, "펩트론, 릴리와 기술이전 본계약 체결")
+            hit = await timed(f"/events?after={idle[1]['next_after']}&wait=30")
+            cursor = hit[1]["next_after"]
+            gone = asyncio.ensure_future(c.get(f"{b}/events?after={cursor}&wait=30", headers=head))
+            await asyncio.sleep(0.1)
+            gone.cancel()                                               # 받는 쪽이 끊으면 그 뒤에 온 항목을 '나갔다'고 적지 않는다
+            assert "handler_cancellation=True" in inspect.getsource(serve_main)      # 시험 서버는 늘 취소한다. 실제 실행도 같아야 한다
+            await asyncio.sleep(0.1)
+            unseen = news(store, "펩트론, 오송 제2공장 착공 시작")
+            await asyncio.sleep(0.2)
+            unseen = next(i for i in store.items()[0] if i["id"] == unseen["id"])
+            cursor = (await timed(f"/events?after={cursor}"))[1]["next_after"]
+            loop.call_later(0.2, lambda: asyncio.ensure_future(app.shutdown()))      # 재시작 때 붙잡고 있지 않는다
+            closing = await timed(f"/events?after={cursor}&wait=30")
+            app["closing"].clear()
+            store.report("dart", error="HTTP 403", blocked=True)
+            cursor = (await timed(f"/events?after={cursor}&wait=30"))[1]["next_after"]      # 장애 사건 자체는 새 항목으로 바로 온다
+            unsure = await timed(f"/events?after={cursor}&wait=30")
+            bad = [(await timed(p))[0] for p in ("/events?wait=56", "/events?wait=-1", "/events?wait=x", "/news?wait=1")]
+            empty = (await timed("/events?wait="))[0]                   # 빈 값은 after= 처럼 기본값이다
+            return idle, hit, unseen, closing, unsure, bad, empty
+    idle, hit, unseen, closing, unsure, bad, empty = asyncio.run(go())
+    assert idle[1]["items"] == [] and idle[1]["complete"] and 0.9 <= idle[2] < 5       # 없으면 끝까지 기다린 뒤 빈 목록
+    assert idle[1]["next_after"] == 1
+    assert [i["title"] for i in hit[1]["items"]] == ["펩트론, 릴리와 기술이전 본계약 체결"] and hit[2] < 5
+    assert unseen["api_visible_at"] is None
+    assert closing[1]["items"] == [] and closing[2] < 5
+    assert unsure[1]["items"] == [] and unsure[1]["complete"] is False and unsure[2] < 5       # 확인 못 한 출처가 있으면 기다리지 않는다
+    assert bad == [400, 400, 400, 400] and empty == 200
+
+
+def test_cluster_lookup_keeps_every_item_and_hints_name_their_rule(store, cfg):
+    first = news(store, "펩트론, 오송 제2공장 착공 시작")
+    dup = news(store, "펩트론 오송 제2공장 착공 시작했다")
+    other = news(store, "펩트론, 릴리와 기술이전 본계약 체결")
+    assert first["alert_hint"]["matched_rules"] == ["alert_category", "category:osong_plant"]
+    assert dup["alert_hint"]["matched_rules"] == ["duplicate_report", "category:osong_plant"]
+    src.add_disclosure(store, "20261228000124", "투자판단관련주요경영사항", date(2026, 12, 28))
+    assert store.items(["disclosure"])[0][0]["alert_hint"]["matched_rules"] == ["unclassified_disclosure"]
+    b = "/v1/peptron/events?cluster="
+    whole, one, none = (j["items"] for _, j in call(cfg, store, *[("GET", b + c, None) for c in (first["cluster"]["id"], other["id"], "없음")]))
+    assert [(i["id"], i["cluster"]["role"], i["cluster"]["is_head"]) for i in whole] == [(first["id"], "representative", True),
+                                                                                            (dup["id"], "duplicate", False)]
+    assert store.items(["disclosure"])[0][0]["cluster"] == {"id": store.items(["disclosure"])[0][0]["cluster"]["id"], "role": "none", "size": 1,
+                                                            "includes_baseline": False, "is_head": True}       # 공시는 묶지 않는다
+    assert [i["id"] for i in one] == [other["id"]] and none == []
+    assert call(cfg, store, ("GET", b + "x" * 101, None))[0][0] == 400
+
+
+def test_quote_says_whether_it_is_todays_value(store, cfg):
+    at = lambda seen, now, q=Q: server.is_prev_day(cfg, q, seen, parse_time(now))
+    assert at("2026-12-28T10:00:00+09:00", "2026-12-28T10:00:30+09:00") is False
+    assert at("2026-12-28T08:40:00+09:00", "2026-12-28T08:40:30+09:00") is True       # 개장 전
+    assert at("2026-12-26T14:00:00+09:00", "2026-12-26T14:00:30+09:00") is True       # 토요일
+    assert at("2026-12-28T19:00:00+09:00", "2026-12-29T07:00:00+09:00") is True       # 어제 조회한 값
+    assert at("2026-12-28T10:00:00+09:00", "2026-12-28T10:00:30+09:00", Q | {"acml_vol": "0"}) is True
+    assert at("2026-12-28T10:00:00+09:00", "2026-12-28T10:00:30+09:00", {}) is None
+    store.put_fact("quote", Q)
+    data = call(cfg, store, ("GET", "/v1/peptron/market", None))[0][1]["quote"]["data"]
+    assert data["trade_at"] is None and data["is_prev_day"] is False

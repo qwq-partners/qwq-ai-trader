@@ -2,6 +2,15 @@
 
 > **2026-11-16 정리(V09).** 이 문서에는 지금 확인할 수 있는 항목만 둔다. 관측 창이 끝났거나 매수 중지로 관측할 수 없는 절은 [보관 파일](monitoring-checkpoints-archive-2026-11.md)에 원문 그대로 옮겼다(아래 "보관한 절" 표). 새 배포·관측을 하면 맨 위에 절을 추가하고, 닫힌 절은 다음 정리 때 보관으로 옮긴다.
 
+## 12월30일 펩트론 수집 API 1.1.0 — 운영 반영 뒤 확인(아직 미반영, 운영은 `5f6764a9`)
+
+[문서](../integrations/peptron-watch-api.md). 반영은 사용자 승인 뒤 `bash scripts/ops/peptron_watch/install.sh <커밋>`이다. 봇 재배포는 없다.
+
+- [ ] 반영 직후: `openapi.json`의 `info.version`이 1.1.0이고 `sources/health` 요약이 반영 전과 같다. 로그에 오류가 없다(기존 DB에 `api_visible_at` 열이 자동으로 생긴다).
+- [ ] 반영 전에 수집된 항목의 `api_visible_at`은 null, 반영 뒤 새 항목은 첫 응답 시각이 들어간다.
+- [ ] 밖에서 `events?after=<끝 커서>&wait=50`이 약 50초 뒤 빈 목록으로 오고 중간에 끊기지 않는다(Cloudflare 경유는 사본 실측에 포함되지 않았다).
+- [ ] 소비자가 롱폴링으로 바꾼 뒤 첫 알림에서 `collected_at → api_visible_at → 알림 생성 → claimed_at → sent_at` 간격을 본다(12/28·12/29 시세 알림은 수집 → 알림 생성이 21분 45초·24분이었다).
+
 ## 12월26일 펩트론 수집 API 시작 — 첫 거래일 확인(12/26 15:53:48 KST~ `047d6b7a`)
 
 [문서](../integrations/peptron-watch-api.md) · [runbook](runbook.md). 봇과 별도인 서비스 `peptron-watch`다. 봇 재배포는 없었다.
