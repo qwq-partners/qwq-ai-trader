@@ -25,6 +25,8 @@ from .openapi import BASE
 log = logging.getLogger("peptron_watch")
 TIMEOUT = 25
 TICK = 2                   # 수집 일정을 확인하는 간격(초)
+WAIT_MAX = 55              # 롱폴링 상한(초). 앞단(Cloudflare)이 100초에 끊으므로 그보다 짧게
+POLL = 0.5                 # 롱폴링 중 새 항목을 다시 확인하는 간격(초)
 PUBLIC = {f"{BASE}/docs", f"{BASE}/openapi.json"}      # 키 없이 여는 것은 사용 설명뿐이다
 
 
@@ -188,23 +190,50 @@ def _query(request):
     return since, after, limit
 
 
-def listing(kinds, groups, baseline_default, vocabulary=()):
+def _wait(request, allowed) -> int:
+    raw = request.query.get("wait")
+    if not raw:
+        return 0
+    if not allowed:        # 조용히 무시하면 기다리는 줄 알고 쉬지 않고 다시 부르는 소비자가 생긴다
+        raise ValueError(f"wait 는 {BASE}/events 에서만 쓸 수 있음")
+    if not raw.isdigit() or int(raw) > WAIT_MAX:
+        raise ValueError(f"wait 는 0~{WAIT_MAX} 사이의 정수(초)")
+    return int(raw)
+
+
+def listing(kinds, groups, baseline_default, vocabulary=(), waitable=False):
     async def handler(request):
-        cfg, store = request.app["cfg"], request.app["store"]
         since, after, limit = _query(request)
+        wait, cluster = _wait(request, waitable), request.query.get("cluster", "")
+        if len(cluster) > 100:
+            raise ValueError("cluster 는 항목의 cluster.id")
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait
+        # ponytail: 0.5초마다 다시 조회한다(조회 약 30건). 소비자가 수십으로 늘면 Store.add 가 깨우는 방식으로 바꾼다
+        while True:
+            body = build(request, since, after, limit, cluster)
+            left = deadline - loop.time()
+            # 확인하지 못한 출처가 있으면 기다리지 않는다 — 빈 목록을 붙잡고 있으면 '새 글 없음'으로 읽힌다
+            if body["items"] or not body["complete"] or left <= 0 or request.app["closing"].is_set():
+                return reply(body)
+            await asyncio.sleep(min(POLL, left))      # 받는 쪽이 끊으면 여기서 취소된다(__main__ 의 handler_cancellation)
+
+    def build(request, since, after, limit, cluster):
+        cfg, store = request.app["cfg"], request.app["store"]
         terms = [t.strip() for t in request.query.get("terms", "").split(",") if t.strip()]
         unknown = set(terms) - set(vocabulary)
         if unknown:
             raise ValueError(f"이 경로에서 쓸 수 없는 검색어: {', '.join(sorted(unknown))[:100]}"
                              f" (가능: {', '.join(vocabulary) or '없음'})")
-        items, cursor, more = store.items(kinds, since, after, limit, _flag(request.query, "include_baseline", baseline_default), terms)
+        items, cursor, more = store.items(kinds, since, after, limit, _flag(request.query, "include_baseline", baseline_default), terms,
+                                          cluster or None, expose=True)
         health = [source_view(cfg, store, n) for g in groups for n in src.GROUPS[g]]
         health = list({h["name"]: h for h in health}.values())
         # 처음부터 못 읽는 출처(차단·키 없음)는 not_covered 로 따로 알리고, 되다가 막힌 출처는 complete 를 깬다
         missing = [h["name"] for h in health if h["name"] in cfg.disabled or
                    h["status"] in (BLOCKED, UNSET) and not h["last_success_at"]]
         checked = [h for h in health if h["name"] not in missing]
-        return reply({
+        return {
             "server_time": iso(store.clock()), "symbol": SYMBOL, "since": iso(since), "count": len(items), "items": items,
             "next_after": cursor, "has_more": more,
             # items 가 비어도 complete=false 면 '새 글 없음'이 아니라 '확인하지 못함'이다
@@ -212,13 +241,22 @@ def listing(kinds, groups, baseline_default, vocabulary=()):
             "complete": bool(checked) and "dart" not in missing and all(h["status"] == OK and not h["stale"] for h in checked),
             "not_covered": missing,
             "sources": [{k: h[k] for k in ("name", "status", "reason", "last_success_at", "stale")} for h in health],
-            "text_is_untrusted": True})
+            "text_is_untrusted": True}
     return handler
 
 
 def _metric(row, key, unit, raw_key=None):
     raw = (row or {}).get(key)
     return {"value": src.num(raw), "raw": raw, "unit": unit, "source_field": raw_key or key}
+
+
+def is_prev_day(cfg, q, seen, now):
+    """현재가가 오늘 거래일의 값이 아니면 True(장 마감 뒤 시간외 값은 오늘 값으로 본다). 거래량을 못 읽으면 판단하지 않는다(null)."""
+    at = parse_time(seen)
+    if at.date() != now.date() or not cfg.is_trading_day(at.date()) or f"{at:%H:%M}" < "09:00":
+        return True
+    volume = src.num(q.get("acml_vol"))
+    return None if volume is None else volume == 0
 
 
 def market_view(cfg, store) -> dict:
@@ -230,14 +268,16 @@ def market_view(cfg, store) -> dict:
         return {"source": label, "as_of": as_of, "observed_at": seen, "stale": h["stale"],
                 "unavailable_reason": None if body else (h["reason"] or "아직 수집 전"), "data": body, **more}
 
-    q, _ = store.fact("quote")
+    q, q_seen = store.fact("quote")
     state = src.trading_state(q or {})
     quote = q and {
         "price": _metric(q, "stck_prpr", "원"), "change": _metric(q, "prdy_vrss", "원"), "change_pct": _metric(q, "prdy_ctrt", "%"),
         "base_price": _metric(q, "stck_sdpr", "원"), "open": _metric(q, "stck_oprc", "원"), "high": _metric(q, "stck_hgpr", "원"),
         "low": _metric(q, "stck_lwpr", "원"), "volume": _metric(q, "acml_vol", "주"),
         "trading_halted": state["거래정지"], "administrative_issue": state["관리종목"],
-        "market_warning_code": state["시장경보"], "flags": src.limit_flags(q)}
+        "market_warning_code": state["시장경보"], "flags": src.limit_flags(q),
+        # KIS 현재가 응답에 체결 시각이 없다. 추정하지 않고 null 로 두고, 오늘 값인지만 알린다
+        "trade_at": None, "is_prev_day": is_prev_day(cfg, q, q_seen, now)}
     inv, _ = store.fact("kis_investor")
     flows, flow_date = None, None
     if inv:
@@ -373,7 +413,11 @@ def _collector_ended(task):
 
 def make_app(cfg: Config, store: Store, collect=True) -> web.Application:
     app = web.Application(middlewares=[guard], client_max_size=64 * 1024)
-    app["cfg"], app["store"] = cfg, store
+    app["cfg"], app["store"], app["closing"] = cfg, store, asyncio.Event()
+
+    async def closing(app):                  # 재시작할 때 롱폴링 요청이 55초씩 붙잡지 않게 한다
+        app["closing"].set()
+    app.on_shutdown.append(closing)
     g, p, base = app.router.add_get, app.router.add_post, BASE
     g(f"{base}/docs", docs)
     g(f"{base}/openapi.json", openapi_json)
@@ -383,7 +427,7 @@ def make_app(cfg: Config, store: Store, collect=True) -> web.Application:
     g(f"{base}/community", listing(["community"], ["community"], True, src.COMMUNITY_TERMS))
     g(f"{base}/counterparties", listing(["counterparty"], ["counterparty"], True))
     g(f"{base}/clinical", listing(["clinical"], ["clinical"], True))
-    g(f"{base}/events", listing(None, list(src.GROUPS), False))
+    g(f"{base}/events", listing(None, list(src.GROUPS), False, waitable=True))
     g(f"{base}/market", market)
     g(f"{base}/sources/health", health)
     g(f"{base}/alerts", alerts)

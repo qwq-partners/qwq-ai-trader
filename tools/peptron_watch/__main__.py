@@ -48,7 +48,8 @@ def main():
     cfg = Config.from_env()
     store = open_store(cfg)
     if a.cmd == "serve":
-        web.run_app(make_app(cfg, store), host=cfg.host, port=cfg.port, access_log=None, print=None)
+        # 받는 쪽이 끊은 요청은 바로 취소한다 — 기다리던 롱폴링이 남아 아무도 받지 못한 항목에 '처음 나간 시각'을 찍지 않게
+        web.run_app(make_app(cfg, store), host=cfg.host, port=cfg.port, access_log=None, print=None, handler_cancellation=True)
     elif a.cmd == "once":
         bad = set(a.sources) - set(src.SOURCES)
         if bad:

@@ -1,5 +1,18 @@
 # QWQ AI Trader - Changelog
 
+## 2026-12-30 — 펩트론 수집 API 1.1.0: 단계별 시각·롱폴링·묶음 조회 (소스만, 운영 반영 전 — 봇 변경·재시작 없음) ([문서](docs/integrations/peptron-watch-api.md))
+
+사용자가 전달한 개선 요청(알림 지연 구간을 재고 줄이기)이다. 기존 필드·커서·알림 장부·`complete`·`trust`는 그대로이고 더하기만 했다.
+
+- 항목에 `source_published_at`·`time_precision`·`api_visible_at`을 더했다. 원천이 날짜만 주면 `time_precision="date"`이고 시각을 추정해 채우지 않는다. `api_visible_at`은 처음 응답에 나갈 때 한 번 적는다(`items`에 열 추가 — 기존 DB는 처음 열 때 자동으로 열이 생기고, 그 전에 수집된 항목은 null로 남는다).
+- `GET /v1/peptron/events?wait=<0~55>` 롱폴링. 새 항목이 생기면 0.5초 안에 응답하고 없으면 빈 목록이다. `complete`가 false면 기다리지 않는다. `wait`가 없으면 종전과 같다.
+- `alert_hint.matched_rules`(후보를 정한 규칙 이름), `cluster.is_head`, 인자 `cluster=<묶음 ID>`. 묶음 자체(`cluster.id`·`role`)는 1.0.0부터 있었고 합치거나 지우지 않는다. 점수화는 하지 않았다.
+- `market`의 현재가에 `trade_at`(KIS가 주지 않아 언제나 null)과 `is_prev_day`. 알림 장부의 `claimed_at`·`sent_at`은 1.0.0부터 있어 시험만 더했다.
+- 운영 장부 판독: 시세 급변 알림 2건의 지연(21분 45초·24분)은 수집 뒤, 소비자가 알림을 만들기 전 구간이었다. 실시간 시세 스트림은 만들지 않고 조건만 조사했다(접속키가 계정에 하나라 봇과 충돌, 재배포 약관 미확인).
+- 바뀌는 동작: 종전에 무시되던 `wait`·`cluster` 인자가 뜻을 가진다(`events` 밖의 `wait`는 400). 받는 쪽이 끊은 요청은 바로 취소한다(`handler_cancellation=True`).
+- 독립 리뷰 1회(실제 응답 모델 `claude-opus-5-5`, 요청 effort high, 도구 차단): P0 없음, P1 2건·P2 10건. 반영 — 응답 시각 기록이 실패해도 목록은 200(시각은 싣지 않음), `minute`는 운영 자료로 확인한 출처만, 끊긴 롱폴링 취소, 기록 시작 시각 누락 방어, 규칙 이름과 명세의 일치 시험, 안내문 3곳. 기록만 — 되돌렸다 다시 올리면 그 사이 항목의 `api_visible_at`이 늦게 남는다, 동시 대기 수 상한 없음(소비자가 수십으로 늘면 다시 본다).
+- 시험 `tests/test_peptron_watch.py` 37 → 43건. 운영 자료 사본으로 새 코드를 띄워 `wait=30` 두 경우를 쟀다(5.52초·30.00초). 운영 서비스는 `5f6764a9` 그대로다 — 반영은 사용자 승인 뒤 `scripts/ops/peptron_watch/install.sh <커밋>`.
+
 ## 2026-12-26 — 펩트론(087010) 읽기 전용 수집 API 추가 (엔진과 별도 서비스, 봇 변경·재시작 없음) ([문서](docs/integrations/peptron-watch-api.md))
 
 - `tools/peptron_watch/`: DART 공시·회사 게시판·IR·네이버 뉴스/블로그/카페·디시·블라인드·릴리·페링·ClinicalTrials.gov·KIS 시세·KRX 공매도 잔고를 모아 JSON으로 준다. 로그인·주문·글쓰기·매매 의견 기능은 없고, 엔진에서는 휴장일 판정 함수만 가져다 쓴다.
